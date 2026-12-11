@@ -55,6 +55,14 @@ def ix(vals):
         if v not in dic: dic[v] = len(D); D.append(v)
         out.append(dic[v])
     return out
+import os as _os
+# durable-алиасы из согласованного пакета: карта uid -> [фразы]; дописываются в текстовое поле row[5]
+_AL = {}
+try:
+    _ap = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'index-aliases.json')
+    _AL = {str(k): [a for a in v if a] for k, v in (json.load(open(_ap, encoding='utf-8')).get('aliases') or {}).items()}
+except Exception:
+    _AL = {}
 core, thumbs = [], []
 for p in products:
     ch = js(p.get('characteristics'), [])
@@ -63,11 +71,15 @@ for p in products:
     pu = js(p.get('partuids'), [])
     try: price = round(float(p.get('price') or 0))
     except ValueError: price = 0
-    core.append([p['uid'], p.get('title', ''),
+    _row = [p['uid'], p.get('title', ''),
                  ix(c['value'] for c in ch if c.get('title') == 'Фандом'),
                  ix(c['value'] for c in ch if c.get('title') == 'Тематика'),
                  ix([p.get('brand', '')]), clean(p.get('text')), price, '', '',
-                 ix(parts.get(str(u), '') for u in pu)])
+                 ix(parts.get(str(u), '') for u in pu)]
+    _al = _AL.get(str(p['uid']))
+    if _al:
+        _row[5] = (' '.join([_row[5]] + _al)).strip()
+    core.append(_row)
     thumbs.append([p['uid'], img, (p.get('url') or '').split('/tproduct/')[-1]])
 built = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 os.makedirs(OUT, exist_ok=True)
