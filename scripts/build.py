@@ -1,7 +1,7 @@
 """Сборка поискового индекса «Полки Чудес» из публичного API Tilda.
 Только чтение публичных данных; ключей и персональных данных нет.
 Если выгрузка подозрительная — выходит с ошибкой и прежние файлы остаются."""
-import json, re, sys, time, os, urllib.request
+import json, re, sys, time, os, html, urllib.request
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'docs'
 ROOT, REC = '848566607491', '5076893701'
@@ -41,7 +41,12 @@ def walk(ps):
     for p in ps or []:
         parts[str(p['uid'])] = p['title']; walk(p.get('subparts'))
 walk(meta.get('parts'))
-clean = lambda h: re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', (h or '').replace('&nbsp;', ' '))).strip()
+def clean(h):
+    return re.sub(r'\s+',' ', re.sub(r'<[^>]+>',' ', html.unescape((h or '').replace('&nbsp;',' ')))).strip()
+# 1C-словарь: сервисные значения — состояние товара, не фандом
+def dec(v):
+    return re.sub(r'\s+',' ', html.unescape(str(v or ''))).strip()
+SERVICE={'Оригинальный','Другой фандом','Типы личностей'}
 def js(v, d):
     if isinstance(v, str):
         try: return json.loads(v)
@@ -71,10 +76,15 @@ for p in products:
     pu = js(p.get('partuids'), [])
     try: price = round(float(p.get('price') or 0))
     except ValueError: price = 0
-    _row = [p['uid'], p.get('title', ''),
-                 ix(c['value'] for c in ch if c.get('title') == 'Фандом'),
-                 ix(c['value'] for c in ch if c.get('title') == 'Тематика'),
-                 ix([p.get('brand', '')]), clean(p.get('text')), price, '', '',
+    _fand = [dec(c['value']) for c in ch if c.get('title') == 'Фандом' and c.get('value')]
+    _svc = [v for v in _fand if v in SERVICE]
+    _fand = [v for v in _fand if v not in SERVICE]
+    _them = [dec(c['value']) for c in ch if c.get('title') == 'Тематика' and c.get('value')]
+    _text = clean(p.get('text'))
+    if _svc: _text = (_text + ' ' + ' '.join(v.lower() for v in _svc)).strip()
+    _row = [p['uid'], clean(p.get('title', '')),
+                 ix(_fand), ix(_them),
+                 ix([dec(p.get('brand', ''))]), _text, price, '', '',
                  ix(parts.get(str(u), '') for u in pu)]
     _al = _AL.get(str(p['uid']))
     if _al:
