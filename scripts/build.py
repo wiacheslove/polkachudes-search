@@ -109,11 +109,41 @@ def refresh_rotation():
         old = {r[0]: r[1:] for r in json.load(f)['rows']}
     def home(page, size):
         url = ('https://store.tildaapi.com/api/getproductslist/?storepartuid=' + ROOT
-               + '&recid=2286771081&filters%5Bquantity%5D=y&size=' + str(size) + '&slice=' + str(page))
+               + '&recid=2286771081&filters%5Bquantity%5D=y&size=' + str(size) + '&slice=' + str(page)
+               + '&getbreadcrumbs%5B%5D=parts&getbreadcrumbs%5B1%5D=products')
         d = get(url, tries=2)
         if str(d['partuid']) != ROOT or int(d['slice']) != page:
             raise ValueError('unexpected Home route')
         return d
+    # Intern native public category trails without changing the ranking rows.
+    nodes, paths, refs, node_ids, path_ids = [], [], [], {}, {}
+    def public_path(product):
+        trail = json.loads(product['breadcrumbs'])
+        if not isinstance(trail, list):
+            raise ValueError('invalid Home trail')
+        path = []
+        for i, node in enumerate(trail):
+            if (not isinstance(node, dict) or set(node) != {'uid','title','alias','breadcrumbtitle','root'}
+                    or type(node['uid']) is not int or not 0 < node['uid'] < 2**53
+                    or type(node['root']) is not bool or node['root'] != (i == 0)
+                    or not isinstance(node['alias'], str)
+                    or not re.fullmatch('/catalog(?:/[A-Za-z0-9_-]+)*', node['alias'])
+                    or (node['root'] and (str(node['uid']) != ROOT or node['alias'] != '/catalog'))
+                    or any(not isinstance(node[k], str) or re.search(r'[<>\x00-\x1f\x7f]', node[k])
+                           for k in ('title','breadcrumbtitle')) or not node['title'].strip()):
+                raise ValueError('invalid Home category node')
+            pos = node_ids.get(node['uid'])
+            if pos is None:
+                pos = node_ids[node['uid']] = len(nodes)
+                nodes.append(node)
+            if nodes[pos] != node or pos in path:
+                raise ValueError('inconsistent Home category path')
+            path.append(pos)
+        key = tuple(path)
+        if key not in path_ids:
+            path_ids[key] = len(paths)
+            paths.append(path)
+        return path_ids[key]
     total, rows, seen = None, [], set()
     for page in range(1, 41):
         batch = home(page,500)
@@ -129,6 +159,7 @@ def refresh_rotation():
             # No inferred credits or availability for unreviewed products.
             artists, approved, age = old.get(uid, [[],0,0])
             movable = int(bool(approved and artists and re.fullmatch('[1-9][0-9]*',str(p.get('quantity')))))
+            refs.append(public_path(p))
             rows.append([uid,artists,movable,age])
         if not batch.get('nextslice'):
             break
@@ -139,9 +170,11 @@ def refresh_rotation():
     first = home(1,24)
     prefix = [x[0] for x in rows[:24]]
     if (prefix[:2]!=['617140928983','123363072933'] or int(first['total'])!=total
-            or prefix!=[str(p['uid']) for p in first['products']]):
+            or prefix!=[str(p['uid']) for p in first['products']]
+            or refs[:24]!=[public_path(p) for p in first['products']]):
         raise ValueError('Home pins or page changed')
-    write('rotation.json', {'captured':int(time.time()), 'rows':rows})
+    write('rotation.json', {'captured':int(time.time()), 'rows':rows,
+                            'crumbs':{'nodes':nodes,'paths':paths,'refs':refs}})
     print('Home rotation:',total)
 try:
     refresh_rotation()
