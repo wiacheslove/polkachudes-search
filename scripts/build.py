@@ -101,3 +101,49 @@ write('core.json', {'v': 1, 'built': built, 'd': D, 'r': core})
 write('thumbs.json', thumbs)
 write('status.json', {'built': built, 'count': n})
 print('готово:', built)
+
+# Home rotation is independent of the search files above. Preserve the prior
+# validated snapshot if the Home list is incomplete or changed mid-capture.
+def refresh_rotation():
+    with open(os.path.join(OUT, 'rotation.json'), encoding='utf-8') as f:
+        old = {r[0]: r[1:] for r in json.load(f)['rows']}
+    def home(page, size):
+        url = ('https://store.tildaapi.com/api/getproductslist/?storepartuid=' + ROOT
+               + '&recid=2286771081&filters%5Bquantity%5D=y&size=' + str(size) + '&slice=' + str(page))
+        d = get(url, tries=2)
+        if str(d['partuid']) != ROOT or int(d['slice']) != page:
+            raise ValueError('unexpected Home route')
+        return d
+    total, rows, seen = None, [], set()
+    for page in range(1, 41):
+        batch = home(page,500)
+        if total is None:
+            total = int(batch['total'])
+        if total != int(batch['total']):
+            raise ValueError('Home total changed')
+        for p in batch['products']:
+            uid = str(p['uid'])
+            if uid in seen or not re.fullmatch('[1-9][0-9]{0,17}',uid):
+                raise ValueError('bad Home uid')
+            seen.add(uid)
+            # No inferred credits or availability for unreviewed products.
+            artists, approved, age = old.get(uid, [[],0,0])
+            movable = int(bool(approved and artists and re.fullmatch('[1-9][0-9]*',str(p.get('quantity')))))
+            rows.append([uid,artists,movable,age])
+        if not batch.get('nextslice'):
+            break
+        if int(batch['nextslice']) != page+1 or page == 40:
+            raise ValueError('bad pagination')
+    if len(rows)!=total or total<max(MIN_TOTAL, MIN_RATIO*len(old)):
+        raise ValueError('incomplete Home list')
+    first = home(1,24)
+    prefix = [x[0] for x in rows[:24]]
+    if (prefix[:2]!=['617140928983','123363072933'] or int(first['total'])!=total
+            or prefix!=[str(p['uid']) for p in first['products']]):
+        raise ValueError('Home pins or page changed')
+    write('rotation.json', {'captured':int(time.time()), 'rows':rows})
+    print('Home rotation:',total)
+try:
+    refresh_rotation()
+except Exception as exc:
+    print('::warning::Home rotation retained previous snapshot: '+type(exc).__name__)
