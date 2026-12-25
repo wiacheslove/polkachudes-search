@@ -1,30 +1,94 @@
 name: build-search-index
 on:
   schedule:
-    - cron: '17 * * * *'   # каждый час в :17 (UTC); не на :00 — меньше задержек
-  workflow_dispatch:        # ручной запуск кнопкой
-permissions:
-  contents: write           # только запись в этот репозиторий
-concurrency:
-  group: build-index
-  cancel-in-progress: false
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions: {}
 jobs:
   build:
+    if: github.repository == 'wiacheslove/polkachudes-search' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: build-index
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 33
+    permissions:
+      contents: write
+      pages: write
+    outputs:
+      finished: ${{ steps.clock.outputs.at }}
     steps:
-      # без сторонних actions: только git и python, которые уже есть на сервере GitHub
-      - name: Получить репозиторий
-        run: git clone --depth 1 "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" repo
-      - name: Собрать индекс
+      - name: Obtain the current public default branch
+        id: checkout
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch main https://github.com/wiacheslove/polkachudes-search.git repo
+          base=$(git -C repo rev-parse HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          if [ "$base" = "$GITHUB_SHA" ]; then echo "current=yes" >> "$GITHUB_OUTPUT"; else echo "Queued event superseded; no write" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Collect and validate the existing four files
+        if: steps.checkout.outputs.current == 'yes'
         working-directory: repo
         run: python3 -I scripts/build.py docs
-      - name: Опубликовать
+      - name: Publish only a validated generation
+        id: publish
+        if: steps.checkout.outputs.current == 'yes'
         working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ steps.checkout.outputs.base }}
         run: |
+          set -euo pipefail
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          test "$current" = "$EXPECTED"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs
-          git diff --cached --quiet && { echo "без изменений"; exit 0; }
-          git commit -q -m "index $(date -u +%FT%TZ)"
-          git push -q
+          git add -- docs/core.json docs/thumbs.json docs/status.json docs/rotation.json
+          if ! git diff --cached --quiet; then
+            git commit -qm "index $(date -u +%FT%TZ)"
+            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push -q origin HEAD:refs/heads/main
+          fi
+          echo "Source revision $EXPECTED; published revision $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          cat docs/status.json >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify canonical Pages within the same writer lock
+        if: steps.publish.outputs.sha != ''
+        working-directory: repo
+        env:
+          EXPECTED: ${{ steps.publish.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/index_ci.py publish-readback
+      - name: Mark completion after delivery, including failure
+        id: clock
+        if: always()
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+  resume:
+    needs: build
+    if: >-
+      ${{ !cancelled() && vars.CATALOG_INDEX_REARM == 'v1' &&
+      github.repository == 'wiacheslove/polkachudes-search' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && needs.build.outputs.finished != '' }}
+    # Timer cannot hold the producer lock; cron/manual writers can proceed during any wait.
+    concurrency:
+      group: build-index-timer
+      cancel-in-progress: false
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    # Configure this EXISTING repo's native environment on approval: 50 minutes, main only.
+    # No runner during the native protected wait. Failure of this single continuation is rescued by cron.
+    environment: catalog-index-50m
+    timeout-minutes: 3
+    steps:
+      - name: Request at most one subsequent run, even after a source error
+        env:
+          BUILD_FINISHED: ${{ needs.build.outputs.finished }}
+          REARM: ${{ vars.CATALOG_INDEX_REARM }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q helper
+          git -C helper fetch -q --depth=1 https://github.com/wiacheslove/polkachudes-search.git "$GITHUB_SHA"
+          git -C helper checkout -q --detach FETCH_HEAD
+          python3 -I helper/scripts/index_ci.py rearm
