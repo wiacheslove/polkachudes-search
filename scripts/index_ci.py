@@ -52,8 +52,10 @@ def gh_json(path, payload=None, expected=200):
                                "Authorization":"Bearer "+os.environ["GH_TOKEN"]})
     with OPEN(q,timeout=12) as r:
         if r.status!=expected: raise ValueError("unexpected GitHub status")
-        body=r.read(262145)
-        if len(body)>262144: raise ValueError("GitHub metadata oversized")
+        # The 20-run history includes full commit metadata and can exceed 256 KiB.
+        limit = 1048576 if path == "/actions/workflows/build.yml/runs?branch=main&per_page=20" else 262144
+        body=r.read(limit + 1)
+        if len(body)>limit: raise ValueError("GitHub metadata oversized")
         return json.loads(body)
 
 def timer_gate(env, now, get=gh_json):
